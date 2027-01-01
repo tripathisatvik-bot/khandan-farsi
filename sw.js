@@ -1,7 +1,7 @@
-const CACHE = 'khandan-v1';
+const CACHE = 'khandan-v2';
 const SHELL = [
   './', 'index.html', 'styles.css', 'app.js', 'manifest.webmanifest',
-  'data/vocab.js', 'data/verbs.js', 'data/starters.js',
+  'data/vocab.js', 'data/verbs.js', 'data/starters.js', 'data/shers.js',
   'icons/icon-192.png',
 ];
 
