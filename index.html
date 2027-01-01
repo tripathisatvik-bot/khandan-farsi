@@ -46,6 +46,7 @@
     </select>
   </label>
   <button data-view="saved" class="row">★ Saved articles</button>
+  <button data-view="shers" class="row">✦ Saved shers</button>
   <button data-view="words" class="row">📖 My saved words</button>
   <button data-view="learned" class="row">✓ Learning progress</button>
   <button data-view="about" class="row">ℹ Sources &amp; help</button>
@@ -56,6 +57,16 @@
   <section id="readingView">
     <p id="status" role="status"></p>
     <section id="list">
+      <!-- DAILY SHOWCASE: Sher of the Day & Five Words of the Day -->
+      <div class="daily-head">
+        <span class="daily-label">Daily Study · <span lang="fa">مطالعهٔ روزانه</span></span>
+        <button id="toggleDaily" class="pill" aria-expanded="true">Hide</button>
+      </div>
+      <div id="dailyWrap" class="daily-wrap">
+        <section id="sherCard" class="daily-card sher-card" aria-label="Sher of the day"></section>
+        <section id="wotdCard" class="daily-card wotd-card" aria-label="Five words of the day"></section>
+      </div>
+
       <div id="chips" class="chips"></div>
       <div id="cards"></div>
     </section>
@@ -77,10 +88,11 @@
   <section id="practiceView" hidden>
     <div class="subtabs" role="tablist">
       <button data-sub="vocab" class="on">Vocabulary <span lang="fa">واژگان</span></button>
+      <button data-sub="newvocab">New Vocab <span lang="fa">واژگان تازه</span></button>
       <button data-sub="verbs">Verbs &amp; Forms <span lang="fa">فعل‌ها</span></button>
     </div>
 
-    <!-- VOCABULARY SUB-SECTION -->
+    <!-- VOCABULARY SUB-SECTION (Built-in curated bank) -->
     <section id="vocabPane">
       <div class="practice-head">
         <div>
@@ -100,11 +112,74 @@
         <button id="toggleTr" class="pill on" title="Toggle transliteration">Pronunciation</button>
         <button id="toggleMean" class="pill on" title="Hide meanings to test reading">Meanings</button>
         <button id="shuffleVocab" class="pill" title="Refresh word batch">↻ Fresh batch</button>
-        <button id="wikiWordBtn" class="pill" title="Fetch a random Persian word from Wiktionary">+ Random word</button>
       </div>
 
-      <div id="vocabExtra" class="callout" hidden></div>
       <div id="vocabBody"></div>
+    </section>
+
+    <!-- NEW VOCAB GENERATOR (Open-source Wiktionary dictionary) -->
+    <section id="newvocabPane" hidden>
+      <div class="gen-panel">
+        <div class="practice-head" style="margin-bottom:6px">
+          <div>
+            <h3 class="gen-title">Open-Source Dictionary Generator <span lang="fa">واژه‌ساز</span></h3>
+            <p class="small" style="margin:2px 0 0">Pulls fresh Persian lemmas &amp; real definitions from <b>Wiktionary</b> (<code>en.wiktionary.org</code>) — skipping words already in your bank.</p>
+          </div>
+          <div class="mode-pills">
+            <button data-nvmode="cards" class="pill on">Cards</button>
+            <button data-nvmode="flash" class="pill">Flashcard</button>
+            <button data-nvmode="quiz" class="pill">Quiz</button>
+          </div>
+        </div>
+
+        <div class="gen-controls">
+          <label>Category
+            <select id="nvCategory">
+              <option value="Category:Persian_lemmas">All Lemmas (~15.8k)</option>
+              <option value="Category:Persian_nouns">Nouns (~10.3k)</option>
+              <option value="Category:Persian_adjectives">Adjectives (~2.6k)</option>
+              <option value="Category:Persian_verbs">Verbs (~1.5k)</option>
+              <option value="Category:Persian_adverbs">Adverbs (~364)</option>
+              <option value="Category:Persian_multiword_terms">Phrases &amp; Idioms (~2.2k)</option>
+              <option value="Category:Persian_interjections">Interjections (~137)</option>
+            </select>
+          </label>
+          <label>Starts with
+            <select id="nvLetter">
+              <option value="">Any letter</option>
+              <option value="آ">آ</option><option value="ا">ا</option><option value="ب">ب</option>
+              <option value="پ">پ</option><option value="ت">ت</option><option value="ج">ج</option>
+              <option value="چ">چ</option><option value="ح">ح</option><option value="خ">خ</option>
+              <option value="د">د</option><option value="ر">ر</option><option value="ز">ز</option>
+              <option value="س">س</option><option value="ش">ش</option><option value="ص">ص</option>
+              <option value="ع">ع</option><option value="غ">غ</option><option value="ف">ف</option>
+              <option value="ق">ق</option><option value="ک">ک</option><option value="گ">گ</option>
+              <option value="ل">ل</option><option value="م">م</option><option value="ن">ن</option>
+              <option value="و">و</option><option value="ه">ه</option><option value="ی">ی</option>
+            </select>
+          </label>
+          <label>Batch size
+            <select id="nvCount">
+              <option value="5">5 words</option>
+              <option value="10" selected>10 words</option>
+              <option value="15">15 words</option>
+            </select>
+          </label>
+          <button id="nvGenBtn" class="primary gen-btn">+ Generate new words</button>
+        </div>
+        <p id="nvStatus" class="small" role="status" style="margin:8px 0 0"></p>
+      </div>
+
+      <div class="toolbar">
+        <input id="nvSearch" type="search" placeholder="Search your generated dictionary vault…">
+        <button data-nvfilter="all" class="pill on">All</button>
+        <button data-nvfilter="unlearned" class="pill">Unlearned</button>
+        <button data-nvfilter="learned" class="pill">Learned</button>
+        <button id="nvExportBtn" class="pill" title="Download generated vault as CSV">Export CSV</button>
+        <button id="nvClearBtn" class="pill" title="Clear generated words vault">Clear vault</button>
+      </div>
+
+      <div id="nvBody"></div>
     </section>
 
     <!-- VERBS SUB-SECTION -->
