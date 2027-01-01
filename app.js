@@ -656,22 +656,35 @@ function closePop() { $('pop').hidden = true; currentWord = null; document.query
 /* ---------- Audio / TTS ---------- */
 const synth = window.speechSynthesis;
 const audio = new Audio();
+audio.preload = 'auto';
 let playing = false, paused = false, run = 0;
+const ONLINE_VOICES = [
+  ['online:fa-IR-DilaraNeural', 'Dilara — Persian Female (Online Neural)'],
+  ['online:fa-IR-FaridNeural', 'Farid — Persian Male (Online Neural)'],
+];
 
 const persianVoices = () => (synth?.getVoices() || []).filter(v => /^fa/i.test(v.lang));
 function fillVoices() {
-  const list = [['auto', 'Automatic'], ...persianVoices().map(v => [v.name, v.name]), ['online', 'Online voice (backup)']];
+  const list = [
+    ['auto', 'Automatic (Device or Online Neural)'],
+    ...ONLINE_VOICES,
+    ...persianVoices().map(v => [v.name, v.name + ' (Device)']),
+  ];
   $('voice').replaceChildren(...list.map(([v, t]) => new Option(t, v)));
   $('voice').value = list.some(x => x[0] === settings.voice) ? settings.voice : 'auto';
 }
+function onlineVoiceId() {
+  if (String(settings.voice).startsWith('online:')) return settings.voice.slice(7);
+  return 'fa-IR-DilaraNeural';
+}
 function deviceVoice() {
+  if (settings.voice === 'online' || String(settings.voice).startsWith('online:')) return null;
   const v = persianVoices();
-  if (settings.voice === 'online') return null;
   return v.find(x => x.name === settings.voice) || v.find(x => /natural|neural|online/i.test(x.name)) || v[0] || null;
 }
 
 function speakOne(text) {
-  const cleanTxt = String(text || '').trim().slice(0, 195);
+  const cleanTxt = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 240);
   if (!cleanTxt) return Promise.resolve();
   return new Promise((ok, fail) => {
     const voice = deviceVoice();
@@ -683,11 +696,19 @@ function speakOne(text) {
       u.onerror = e => (e.error === 'interrupted' || e.error === 'canceled') ? ok() : fail(e);
       synth.speak(u);
     } else {
-      audio.src = 'api/tts?q=' + encodeURIComponent(cleanTxt);
+      audio.onended = null;
+      audio.onerror = null;
+      audio.pause();
+      audio.src = 'api/tts?q=' + encodeURIComponent(cleanTxt) + '&v=' + encodeURIComponent(onlineVoiceId());
       audio.playbackRate = +settings.rate;
-      audio.onended = ok;
-      audio.onerror = fail;
-      audio.play().catch(fail);
+      audio.onended = () => { audio.onended = audio.onerror = null; ok(); };
+      audio.onerror = e => { audio.onended = audio.onerror = null; fail(e); };
+      audio.play().then(() => {
+        audio.playbackRate = +settings.rate;
+      }).catch(err => {
+        audio.onended = audio.onerror = null;
+        fail(err);
+      });
     }
   });
 }
@@ -697,7 +718,7 @@ function sentenceChunks() {
   words.forEach((el, i) => {
     group.push(el); len += el.textContent.length + 1;
     const next = words[i + 1];
-    if (!next || /[.؟!؛]$/.test(el.textContent) || next.parentNode !== el.parentNode || len + next.textContent.length > 170) {
+    if (!next || /[.؟!؛]$/.test(el.textContent) || next.parentNode !== el.parentNode || len + next.textContent.length > 210) {
       out.push(group); group = []; len = 0;
     }
   });
@@ -725,7 +746,7 @@ async function listenArticle() {
       span.forEach(s => s.classList.remove('now'));
     }
   } catch {
-    if (mine === run) alert('No Persian voice is available right now. Check your internet connection or install a Persian voice in device settings.');
+    if (mine === run) alert('Persian audio could not load right now. Check your internet connection, or try opening the app in Microsoft Edge (which has built-in Persian voices).');
   }
   if (mine === run) stopListening();
 }
@@ -733,6 +754,8 @@ async function listenArticle() {
 function stopListening() {
   run++; playing = false; paused = false;
   synth?.cancel();
+  audio.onended = null;
+  audio.onerror = null;
   audio.pause();
   $('play').textContent = '▶ Listen';
   words.forEach(s => s.classList.remove('now'));
