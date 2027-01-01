@@ -1,6 +1,7 @@
 import { VOCAB, VOCAB_CATEGORIES } from './data/vocab.js';
 import { VERBS, VERB_GROUPS } from './data/verbs.js';
 import { STARTERS } from './data/starters.js';
+import { SHERS } from './data/shers.js';
 
 const $ = id => document.getElementById(id);
 const store = {
@@ -21,9 +22,15 @@ const settings = {
 
 let data = store.get('articles', { day: '', items: [] });
 let savedArticles = store.get('savedArticles', []);
+let savedShers = store.get('savedShers', []);
 let savedWords = store.get('savedWords', []);
 let learnedVocab = new Set(store.get('learnedVocab', []));
 let learnedVerbs = new Set(store.get('learnedVerbs', []));
+
+// Open-source dictionary generated vocabulary vault
+let newVocab = store.get('newVocab', []);
+let newVocabSeen = new Set(store.get('newVocabSeen', []));
+let learnedNewVocab = new Set(store.get('learnedNewVocab', []));
 
 let activeTab = 'read';
 let practiceSub = 'vocab';
@@ -31,12 +38,24 @@ let filter = 'All';
 let article = null;
 let words = [];
 
+// Daily showcase state
+let dailyCollapsed = store.get('dailyCollapsed', false);
+let daily5Salt = 0;
+let sherOffset = 0;
+let liveSher = null;
+let sherShowTr = true;
+let sherShowEn = true;
+let sherNastaliq = store.get('sherNastaliq', false);
+let sherExtraGloss = '';
+
 const today = () => new Date().toLocaleDateString('en-CA');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const clean = w => String(w || '')
   .replace(/[\u064B-\u065F\u0670\u0610-\u061A]/g, '')
   .replace(/[^\u0621-\u06D3\u06D5\u200cA-Za-z0-9\u06F0-\u06F9]/g, '')
   .replace(/^\u200c+|\u200c+$/g, '');
+
+const builtinWordsSet = new Set(VOCAB.map(v => clean(v.fa)));
 
 async function getJSON(url, ms = 9000) {
   const r = await fetch(url, { signal: AbortSignal.timeout(ms) });
@@ -64,6 +83,191 @@ const seededShuffle = (arr, seedStr) => {
   return copy;
 };
 const shuffle = a => [...a].sort(() => Math.random() - 0.5);
+
+function dayIndex(str, mod) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) >>> 0;
+  return mod ? h % mod : 0;
+}
+
+const wrapWords = text => text.split(/\s+/).filter(Boolean).map(t => `<span class="w">${esc(t)}</span>`).join(' ');
+
+/* ---------- Daily Showcase: Sher of the Day & Five Words of the Day ---------- */
+function getDailyFive(salt = daily5Salt) {
+  const cats = seededShuffle(VOCAB_CATEGORIES.map(c => c.id), today() + '#cats#' + salt);
+  const picked = [];
+  const usedIds = new Set();
+  for (const cat of cats) {
+    if (picked.length >= 5) break;
+    const pool = seededShuffle(VOCAB.filter(v => v.cat === cat && !usedIds.has(v.id)), today() + '#' + cat + '#' + salt);
+    if (pool.length) {
+      picked.push(pool[0]);
+      usedIds.add(pool[0].id);
+    }
+  }
+  if (picked.length < 5) {
+    for (const v of seededShuffle(VOCAB, today() + '#fill#' + salt)) {
+      if (picked.length >= 5) break;
+      if (!usedIds.has(v.id)) { picked.push(v); usedIds.add(v.id); }
+    }
+  }
+  return picked;
+}
+
+function getCurrentSher() {
+  if (liveSher) return liveSher;
+  const idx = (dayIndex(today() + '#sher', SHERS.length) + sherOffset + SHERS.length * 100) % SHERS.length;
+  return SHERS[idx];
+}
+
+function renderDaily() {
+  $('dailyWrap').hidden = dailyCollapsed;
+  $('toggleDaily').textContent = dailyCollapsed ? 'Show' : 'Hide';
+  $('toggleDaily').setAttribute('aria-expanded', String(!dailyCollapsed));
+  if (dailyCollapsed) return;
+  renderSherCard();
+  renderWotdCard();
+}
+
+function renderSherCard() {
+  const s = getCurrentSher();
+  const isSaved = savedShers.some(x => x.m1 === s.m1 && x.m2 === s.m2);
+  const badgeText = s.source === 'Ganjoor Live' ? 'Ganjoor Live' : 'Sher of the Day';
+  const lineCls = sherNastaliq ? 'sher-line poet-nastaliq' : 'sher-line';
+
+  $('sherCard').innerHTML = `
+    <div class="dc-top">
+      <div class="dc-title">${esc(badgeText)} · <span lang="fa">شعر امروز</span></div>
+      <span class="badge Medium">${esc(s.poet)}</span>
+    </div>
+    <div class="sher-lines" lang="fa" dir="rtl">
+      <div class="${lineCls}">${wrapWords(s.m1)}</div>
+      <div class="${lineCls}">${wrapWords(s.m2)}</div>
+    </div>
+    ${sherShowTr && (s.tr1 || s.tr2) ? `<div class="sher-tr">${esc(s.tr1)}<br>${esc(s.tr2)}</div>` : ''}
+    ${sherShowEn && s.en ? `<div class="sher-en">${esc(s.en)}</div>` : ''}
+    ${sherShowEn && sherExtraGloss ? `<div class="sher-en" style="color:var(--accent)">${esc(sherExtraGloss)}</div>` : ''}
+    <div class="sher-meta">
+      <span lang="fa">${esc(s.poetFa || s.poet)}</span>
+      <span>· ${esc(s.work || '')}</span>
+      ${s.link && /^https?:/.test(s.link) ? `· <a href="${esc(s.link)}" target="_blank" rel="noopener">Ganjoor ↗</a>` : ''}
+    </div>
+    ${s.note && sherShowEn ? `<p class="small" style="text-align:center;margin:4px 0 0">${esc(s.note)}</p>` : ''}
+    <div class="dc-actions">
+      <button class="pill" id="shSay">🔊 Listen</button>
+      <button class="pill ${sherNastaliq ? 'on' : ''}" id="shNast">Nastaliq</button>
+      <button class="pill ${sherShowTr ? 'on' : ''}" id="shTr">Roman</button>
+      <button class="pill ${sherShowEn ? 'on' : ''}" id="shEn">Meaning</button>
+      ${(!s.en || settings.gloss === 'hi') ? `<button class="pill" id="shTrans">${settings.gloss === 'hi' ? 'हिन्दी' : 'Translate'}</button>` : ''}
+      <button class="pill ${isSaved ? 'on' : ''}" id="shSave">${isSaved ? '★ Saved' : '☆ Save'}</button>
+      <button class="pill" id="shNext">↻ Next</button>
+      <button class="pill" id="shLive">🌐 Live Ganjoor</button>
+    </div>`;
+
+  $('sherCard').querySelectorAll('.w').forEach(el => {
+    el.onclick = () => lookupWord(el.textContent, el);
+  });
+  $('shSay').onclick = () => { stopListening(); speakOne(s.m1 + '، ' + s.m2).catch(() => {}); };
+  $('shNast').onclick = () => { sherNastaliq = !sherNastaliq; store.set('sherNastaliq', sherNastaliq); renderSherCard(); };
+  $('shTr').onclick = () => { sherShowTr = !sherShowTr; renderSherCard(); };
+  $('shEn').onclick = () => { sherShowEn = !sherShowEn; renderSherCard(); };
+  $('shSave').onclick = () => {
+    const exists = savedShers.some(x => x.m1 === s.m1 && x.m2 === s.m2);
+    savedShers = exists ? savedShers.filter(x => !(x.m1 === s.m1 && x.m2 === s.m2)) : [{ ...s }, ...savedShers];
+    store.set('savedShers', savedShers);
+    renderSherCard();
+  };
+  $('shNext').onclick = () => { liveSher = null; sherExtraGloss = ''; sherOffset++; renderSherCard(); };
+  $('shTrans')?.addEventListener('click', async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true; btn.textContent = '…';
+    try {
+      const target = settings.gloss === 'hi' ? 'hi' : 'en';
+      const t = await translateFa(s.m1 + ' / ' + s.m2, target);
+      sherExtraGloss = (target === 'hi' ? 'हिन्दी: ' : 'Auto: ') + t;
+      sherShowEn = true;
+      renderSherCard();
+    } catch {
+      btn.textContent = 'Failed';
+      btn.disabled = false;
+    }
+  });
+  $('shLive').onclick = async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true; btn.textContent = 'Loading…';
+    try {
+      const j = await getJSON('api/sher', 10000);
+      if (!j.m1 || !j.m2) throw new Error('empty');
+      liveSher = j;
+      sherExtraGloss = '';
+      renderSherCard();
+    } catch {
+      btn.textContent = 'Ganjoor offline';
+      setTimeout(() => { if (btn) { btn.textContent = '🌐 Live Ganjoor'; btn.disabled = false; } }, 2000);
+    }
+  };
+}
+
+function renderWotdCard() {
+  const five = getDailyFive();
+  $('wotdCard').innerHTML = `
+    <div class="dc-top">
+      <div class="dc-title">Five Words of the Day · <span lang="fa">۵ واژهٔ امروز</span></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="pill" id="w5Refresh" style="padding:3px 10px;font-size:12px">↻ New 5</button>
+        <button class="pill" id="w5Quiz" style="padding:3px 10px;font-size:12px">Quiz 5 →</button>
+      </div>
+    </div>
+    <div class="wotd-grid" id="w5Grid"></div>`;
+
+  const grid = $('w5Grid');
+  five.forEach(v => {
+    const done = learnedVocab.has(v.id);
+    const saved = savedWords.some(x => x.word === v.fa);
+    const el = document.createElement('div');
+    el.className = 'wotd-item' + (done ? ' learned' : '');
+    el.innerHTML = `
+      <div class="wotd-word" lang="fa" dir="rtl" title="Tap for dictionary">${esc(v.fa)}</div>
+      <div class="wotd-tr">${esc(v.tr)}</div>
+      <div class="wotd-en">${esc(v.en)}</div>
+      <div class="wotd-foot">
+        <span class="wotd-cat">${esc(v.cat)}</span>
+        <span style="display:flex;gap:4px">
+          <button class="mini w5-say" title="Listen">🔊</button>
+          <button class="mini w5-save" title="Save word">${saved ? '★' : '☆'}</button>
+          <button class="mini w5-done ${done ? 'done' : ''}" title="Mark learned">${done ? '✓' : '○'}</button>
+        </span>
+      </div>`;
+    el.querySelector('.wotd-word').onclick = () => lookupWord(v.fa, null, `${v.en} (${v.tr})`);
+    el.querySelector('.w5-say').onclick = () => speakOne(v.fa).catch(() => {});
+    el.querySelector('.w5-save').onclick = e => {
+      const has = savedWords.some(x => x.word === v.fa);
+      savedWords = has ? savedWords.filter(x => x.word !== v.fa) : [{ word: v.fa, gloss: `${v.en} (${v.tr})` }, ...savedWords];
+      store.set('savedWords', savedWords);
+      e.currentTarget.textContent = has ? '☆' : '★';
+    };
+    el.querySelector('.w5-done').onclick = () => {
+      done ? learnedVocab.delete(v.id) : learnedVocab.add(v.id);
+      store.set('learnedVocab', [...learnedVocab]);
+      renderWotdCard();
+    };
+    grid.append(el);
+  });
+
+  $('w5Refresh').onclick = () => { daily5Salt++; renderWotdCard(); };
+  $('w5Quiz').onclick = () => {
+    activeTab = 'practice';
+    practiceSub = 'vocab';
+    vocabCat = 'Daily5';
+    vocabMode = 'quiz';
+    quizState.item = null;
+    document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('on', x.dataset.tab === 'practice'));
+    document.querySelectorAll('[data-sub]').forEach(x => x.classList.toggle('on', x.dataset.sub === 'vocab'));
+    document.querySelectorAll('[data-vmode]').forEach(x => x.classList.toggle('on', x.dataset.vmode === 'quiz'));
+    showView('practice');
+    renderPractice();
+  };
+}
 
 /* ---------- Reading Sources (Beginner-Friendly Persian) ---------- */
 const FA_WIKI = 'https://fa.wikipedia.org';
@@ -109,14 +313,15 @@ function estimateLevel(subject, body) {
 }
 
 async function fetchPageExtract(base, pageid, extra, minLen = 35, minWords = 45, maxWords = 260) {
-  const j = await wikiApi(base, {
+  const params = {
     action: 'query',
     prop: 'extracts|info',
     explaintext: '1',
-    exintro: base === FA_WIKI ? '1' : undefined,
     inprop: 'url',
     pageids: pageid,
-  });
+  };
+  if (base === FA_WIKI) params.exintro = '1'; // fixed: only send exintro for Wikipedia
+  const j = await wikiApi(base, params);
   const p = j.query?.pages?.[0];
   if (!p || !p.extract) return null;
   const body = extractParagraphs(p.extract, minLen, maxWords);
@@ -326,6 +531,7 @@ function makeArticleCard(a) {
 }
 
 function renderList() {
+  renderDaily();
   const items = allArticles();
   const order = ['All', 'Starter', 'Proverbs', 'Wikibooks', 'Wikipedia', 'News', 'Wikisource'];
   const present = new Set(items.map(a => a.subject));
@@ -341,8 +547,6 @@ function renderList() {
   const filtered = items.filter(a => filter === 'All' || a.subject === filter);
   $('cards').replaceChildren(...filtered.map(makeArticleCard));
 }
-
-const wrapWords = text => text.split(/\s+/).filter(Boolean).map(t => `<span class="w">${esc(t)}</span>`).join(' ');
 
 function openArticle(a) {
   article = a;
@@ -372,24 +576,36 @@ const faStems = w => [...new Set([
   w.replace(/^می\u200c/, ''),
 ])].filter(x => x.length > 1);
 
-async function translateFa(w) {
+async function translateFa(w, targetLang = settings.gloss) {
   const j = await getJSON('https://api.mymemory.translated.net/get?' + new URLSearchParams({
-    q: w, langpair: 'fa|' + settings.gloss,
-  }), 6000);
+    q: w, langpair: 'fa|' + targetLang,
+  }), 7000);
   const t = j.responseData?.translatedText;
   if (j.responseStatus != 200 || !t || t.trim() === w.trim()) throw new Error('none');
   return t;
 }
 
+function stripDefHtml(html) {
+  return String(html || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 async function dictFa(w) {
   for (const s of faStems(w)) {
     try {
-      const j = await getJSON('https://en.wiktionary.org/api/rest_v1/page/definition/' + encodeURIComponent(s), 5000);
+      const j = await getJSON('https://en.wiktionary.org/api/rest_v1/page/definition/' + encodeURIComponent(s), 5500);
       const defs = Object.values(j).flat()
         .filter(e => e.language === 'Persian')
-        .flatMap(e => e.definitions.map(d => ({
-          pos: e.partOfSpeech,
-          text: String(d.definition || '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, '').trim(),
+        .flatMap(e => (e.definitions || []).map(d => ({
+          pos: e.partOfSpeech || 'term',
+          text: stripDefHtml(d.definition),
         })))
         .filter(d => d.text)
         .slice(0, 3);
@@ -419,7 +635,7 @@ async function lookupWord(wRaw, el = null, hintGloss = '') {
       (found.d ? `<p><small>Wiktionary (<span lang="fa">${esc(found.d.base)}</span>)</small></p>` +
         found.d.defs.map(d => `<p><i>${esc(d.pos)}</i> — ${esc(d.text)}</p>`).join('') : '') +
       (busy ? '<p><small>Looking up…</small></p>' : (!found.h && !found.t && !found.d ? '<p>No meaning found offline/online.</p>' : '')) +
-      (!busy ? `<p class="small"><a target="_blank" rel="noopener" href="https://fa.wiktionary.org/wiki/${encodeURIComponent(w)}">ویکی‌واژه ↗</a> · <a target="_blank" rel="noopener" href="https://abadis.ir/fatofa/${encodeURIComponent(w)}/">آبادایس ↗</a></p>` : '');
+      (!busy ? `<p class="small"><a target="_blank" rel="noopener" href="https://en.wiktionary.org/wiki/${encodeURIComponent(w)}">Wiktionary ↗</a> · <a target="_blank" rel="noopener" href="https://fa.wiktionary.org/wiki/${encodeURIComponent(w)}">ویکی‌واژه ↗</a> · <a target="_blank" rel="noopener" href="https://abadis.ir/fatofa/${encodeURIComponent(w)}/">آبادایس ↗</a></p>` : '');
     mine.gloss = found.t || found.d?.defs?.[0]?.text || found.h || '';
   };
 
@@ -522,8 +738,8 @@ function stopListening() {
   words.forEach(s => s.classList.remove('now'));
 }
 
-/* ---------- Practice: Vocabulary ---------- */
-let vocabCat = 'Today';
+/* ---------- Practice: Built-in Vocabulary ---------- */
+let vocabCat = 'Daily5';
 let vocabMode = 'cards';
 let showTr = true;
 let showMean = true;
@@ -531,7 +747,7 @@ let batchSalt = 0;
 let flashIdx = 0;
 let flashFlipped = false;
 let flashDeck = [];
-let quizState = { score: 0, total: 0, dir: 'fa-en', item: null, options: [], answered: false };
+let quizState = { score: 0, total: 0, dir: 'fa-en', item: null, options: [], answered: false, picked: null };
 
 function getVocabPool() {
   const q = $('vocabSearch').value.trim().toLowerCase();
@@ -543,10 +759,8 @@ function getVocabPool() {
       v.cat.toLowerCase().includes(q)
     );
   }
-  if (vocabCat === 'Today') {
-    const picked = seededShuffle(VOCAB, today() + '#' + batchSalt);
-    return picked.slice(0, 20);
-  }
+  if (vocabCat === 'Daily5') return getDailyFive();
+  if (vocabCat === 'Today') return seededShuffle(VOCAB, today() + '#' + batchSalt).slice(0, 20);
   if (vocabCat === 'Learned') return VOCAB.filter(v => learnedVocab.has(v.id));
   if (vocabCat === 'All') return VOCAB;
   return VOCAB.filter(v => v.cat === vocabCat);
@@ -554,6 +768,7 @@ function getVocabPool() {
 
 function renderVocabCats() {
   const chips = [
+    ['Daily5', 'Daily 5'],
     ['Today', "Today's Mix"],
     ['All', `All (${VOCAB.length})`],
     ...VOCAB_CATEGORIES.map(c => [c.id, c.id]),
@@ -577,7 +792,7 @@ function renderVocabCats() {
 
 function renderVocabStats() {
   const pct = Math.round((learnedVocab.size / VOCAB.length) * 100);
-  $('vocabStats').textContent = `${VOCAB.length} Persian words · ${learnedVocab.size} learned (${pct}%) · Daily mix refreshes each day`;
+  $('vocabStats').textContent = `${VOCAB.length} curated words · ${learnedVocab.size} learned (${pct}%) · Need endless fresh words? Open New Vocab →`;
 }
 
 function renderVocab() {
@@ -599,9 +814,7 @@ function renderVocab() {
       const card = document.createElement('div');
       card.className = 'vcard' + (done ? ' learned' : '');
       card.innerHTML = `
-        <div class="vtop">
-          <span class="vcat">${esc(v.cat)}</span>
-        </div>
+        <div class="vtop"><span class="vcat">${esc(v.cat)}</span></div>
         <div class="vfa" lang="fa" dir="rtl">${esc(v.fa)}</div>
         ${showTr ? `<div class="vtr">${esc(v.tr)}</div>` : ''}
         <div class="ven ${showMean ? '' : 'hidden-blur'}" title="${showMean ? '' : 'Tap to reveal'}">${esc(v.en)}</div>
@@ -694,7 +907,6 @@ function renderVocab() {
     </div>`;
   $('qDir').onclick = () => { quizState.dir = isFaToEn ? 'en-fa' : 'fa-en'; nextVocabQuestion(pool); renderVocab(); };
   $('qSpeak').onclick = () => speakOne(qItem.fa).catch(() => {});
-  const optsWrap = $('qOpts');
   quizState.options.forEach(opt => {
     const b = document.createElement('button');
     b.className = 'quiz-opt';
@@ -716,7 +928,7 @@ function renderVocab() {
       }
       renderVocab();
     };
-    optsWrap.append(b);
+    $('qOpts').append(b);
   });
   $('qNext')?.addEventListener('click', () => { nextVocabQuestion(pool); renderVocab(); });
 }
@@ -730,37 +942,344 @@ function nextVocabQuestion(pool) {
   quizState = { ...quizState, item, options: shuffle([item, ...distractors]), answered: false, picked: null };
 }
 
-async function fetchRandomWiktionaryWord() {
-  const el = $('vocabExtra');
-  el.hidden = false;
-  el.textContent = 'Fetching a fresh Persian word from Wiktionary…';
+/* ---------- Practice: New Vocab Open-Source Wiktionary Generator ---------- */
+const FA_LETTERS = ['آ', 'ا', 'ب', 'پ', 'ت', 'ث', 'ج', 'چ', 'ح', 'خ', 'د', 'ذ', 'ر', 'ز', 'س', 'ش', 'ص', 'ض', 'ط', 'ظ', 'ع', 'غ', 'ف', 'ق', 'ک', 'گ', 'ل', 'م', 'ن', 'و', 'ه', 'ی'];
+let nvMode = 'cards';
+let nvFilter = 'all';
+let nvGenerating = false;
+let nvFlashIdx = 0;
+let nvFlashFlipped = false;
+let nvFlashDeck = [];
+let nvQuiz = { score: 0, total: 0, item: null, options: [], answered: false, picked: null };
+
+function isStubDef(defText) {
+  return /^(alternative (form|spelling) of|plural of|inflection of|obsolete form of|rare form of|misspelling of|clipping of|abbreviation of)/i.test(defText);
+}
+
+async function fetchWiktionaryCandidates(category, prefix) {
+  const params = {
+    action: 'query',
+    list: 'categorymembers',
+    cmtitle: category,
+    cmnamespace: '0',
+    cmtype: 'page',
+    cmsort: 'sortkey',
+    cmlimit: '60',
+  };
+  if (prefix) params.cmstartsortkeyprefix = prefix;
+  const j = await wikiApi('https://en.wiktionary.org', params);
+  return (j.query?.categorymembers || [])
+    .map(m => String(m.title || '').trim())
+    .filter(t =>
+      /^[\u0600-\u06FF\u200c\s]+$/.test(t) &&
+      t.length >= 2 && t.length <= 26 &&
+      !builtinWordsSet.has(clean(t)) &&
+      !newVocabSeen.has(t)
+    );
+}
+
+async function fetchWiktionaryEntry(word, catLabel) {
+  const j = await getJSON('https://en.wiktionary.org/api/rest_v1/page/definition/' + encodeURIComponent(word), 6500);
+  const entries = Object.values(j).flat().filter(e => e.language === 'Persian');
+  if (!entries.length) return null;
+
+  const richDefs = [];
+  const stubDefs = [];
+  let pos = entries[0].partOfSpeech || catLabel;
+  for (const e of entries) {
+    for (const d of (e.definitions || [])) {
+      const txt = stripDefHtml(d.definition);
+      if (!txt || txt.length < 3) continue;
+      if (isStubDef(txt)) stubDefs.push({ pos: e.partOfSpeech || pos, text: txt });
+      else richDefs.push({ pos: e.partOfSpeech || pos, text: txt });
+    }
+  }
+  const chosen = (richDefs.length ? richDefs : stubDefs).slice(0, 2);
+  if (!chosen.length) return null;
+
+  let hi = '';
+  if (settings.gloss === 'hi') {
+    try { hi = await translateFa(word, 'hi'); } catch { hi = ''; }
+  }
+
+  return {
+    id: 'nv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
+    fa: word,
+    pos: chosen[0].pos,
+    cat: catLabel,
+    defs: chosen.map(d => d.text),
+    en: chosen[0].text,
+    hi,
+    day: today(),
+    source: 'en.wiktionary.org',
+  };
+}
+
+async function generateNewVocab() {
+  if (nvGenerating) return;
+  const category = $('nvCategory').value;
+  const catLabel = $('nvCategory').options[$('nvCategory').selectedIndex].text.split(' (')[0];
+  const chosenLetter = $('nvLetter').value;
+  const targetCount = +$('nvCount').value || 10;
+
+  nvGenerating = true;
+  $('nvGenBtn').disabled = true;
+  $('nvGenBtn').textContent = 'Generating…';
+  $('nvStatus').textContent = `Querying Wiktionary (${catLabel})…`;
+
+  const added = [];
+  const triedWords = new Set();
+  const maxAttempts = chosenLetter ? 2 : 5;
+
   try {
-    const j = await wikiApi('https://fa.wiktionary.org', {
-      action: 'query', list: 'random', rnnamespace: '0', rnlimit: '6',
+    // Build a list of random starting prefixes for variety across the whole alphabet
+    const prefixes = chosenLetter
+      ? [chosenLetter]
+      : shuffle(FA_LETTERS).slice(0, maxAttempts);
+
+    for (const pref of prefixes) {
+      if (added.length >= targetCount) break;
+      let cands = [];
+      try {
+        // Optional second-char jump for extra randomness inside huge categories like nouns
+        const subPref = chosenLetter || (Math.random() < 0.45 && (category.includes('lemmas') || category.includes('nouns'))
+          ? pref + FA_LETTERS[Math.floor(Math.random() * 14)]
+          : pref);
+        cands = await fetchWiktionaryCandidates(category, subPref);
+        if (cands.length < 8) {
+          cands = await fetchWiktionaryCandidates(category, pref);
+        }
+      } catch {
+        continue;
+      }
+
+      const pool = shuffle(cands).filter(w => !triedWords.has(w)).slice(0, Math.max(targetCount * 2, 18));
+      pool.forEach(w => triedWords.add(w));
+
+      // Fetch definitions in gentle parallel chunks of 4
+      for (let i = 0; i < pool.length && added.length < targetCount; i += 4) {
+        const chunk = pool.slice(i, i + 4);
+        const res = await Promise.allSettled(chunk.map(w => fetchWiktionaryEntry(w, catLabel)));
+        for (const r of res) {
+          if (r.status === 'fulfilled' && r.value && added.length < targetCount) {
+            added.push(r.value);
+            newVocabSeen.add(r.value.fa);
+          }
+        }
+        $('nvStatus').textContent = `Fetching definitions from Wiktionary… ${added.length} / ${targetCount} ready`;
+      }
+    }
+
+    if (added.length) {
+      newVocab = [...added, ...newVocab];
+      store.set('newVocab', newVocab);
+      store.set('newVocabSeen', [...newVocabSeen].slice(-4000));
+      nvFilter = 'all';
+      document.querySelectorAll('[data-nvfilter]').forEach(x => x.classList.toggle('on', x.dataset.nvfilter === 'all'));
+      $('nvStatus').textContent = `Added ${added.length} new ${catLabel.toLowerCase()} from Wiktionary — your vault now holds ${newVocab.length} generated words.`;
+    } else {
+      $('nvStatus').textContent = chosenLetter
+        ? `No more unseen words starting with “${chosenLetter}” in ${catLabel}. Try “Any letter” or another category.`
+        : 'Could not reach Wiktionary right now. Check your internet connection and try again.';
+    }
+  } finally {
+    nvGenerating = false;
+    $('nvGenBtn').disabled = false;
+    $('nvGenBtn').textContent = '+ Generate new words';
+    nvFlashDeck = [];
+    nvQuiz.item = null;
+    renderNewVocab();
+  }
+}
+
+function getNewVocabPool() {
+  const q = $('nvSearch').value.trim().toLowerCase();
+  return newVocab.filter(v => {
+    if (nvFilter === 'learned' && !learnedNewVocab.has(v.fa)) return false;
+    if (nvFilter === 'unlearned' && learnedNewVocab.has(v.fa)) return false;
+    if (!q) return true;
+    return v.fa.includes(q) || v.en.toLowerCase().includes(q) ||
+      v.defs.some(d => d.toLowerCase().includes(q)) ||
+      (v.pos || '').toLowerCase().includes(q) ||
+      (v.hi || '').includes(q);
+  });
+}
+
+function renderNewVocab() {
+  const pool = getNewVocabPool();
+  const box = $('nvBody');
+
+  if (!newVocab.length) {
+    box.innerHTML = `<div class="guide-box" style="text-align:center;padding:24px 16px">
+      <p style="margin:0 0 6px;font-weight:600">Your open-source dictionary vault is empty.</p>
+      <p class="small" style="margin:0">Pick a category above (Nouns, Verbs, Adjectives, Phrases, or All Lemmas) and press <b>+ Generate new words</b> to pull fresh Persian words and real definitions straight from Wiktionary.</p>
+    </div>`;
+    return;
+  }
+
+  if (!pool.length) {
+    box.innerHTML = `<p class="muted">No generated words match this filter.</p>`;
+    return;
+  }
+
+  if (nvMode === 'cards') {
+    const grid = document.createElement('div');
+    grid.className = 'vocab-grid';
+    pool.forEach(v => {
+      const done = learnedNewVocab.has(v.fa);
+      const saved = savedWords.some(x => x.word === v.fa);
+      const card = document.createElement('div');
+      card.className = 'vcard' + (done ? ' learned' : '');
+      card.innerHTML = `
+        <div class="vtop">
+          <span class="vcat">${esc(v.pos || v.cat)}</span>
+          <span class="small" style="font-size:11px">${esc(v.day || '')}</span>
+        </div>
+        <div class="vfa" lang="fa" dir="rtl">${esc(v.fa)}</div>
+        <div class="ven">${esc(v.defs[0] || v.en)}</div>
+        ${v.defs[1] ? `<div class="vnote">2. ${esc(v.defs[1])}</div>` : ''}
+        ${v.hi ? `<div class="vnote" style="color:var(--accent)">हिन्दी: ${esc(v.hi)}</div>` : ''}
+        <div class="vacts">
+          <button class="mini nv-say" title="Hear pronunciation">🔊</button>
+          <button class="mini nv-look" title="Full dictionary lookup">Details</button>
+          <button class="mini nv-save" title="Save to My Words">${saved ? '★' : '☆'}</button>
+          <button class="mini nv-done ${done ? 'done' : ''}" title="Mark learned">${done ? '✓' : 'Learn'}</button>
+        </div>`;
+      card.querySelector('.nv-say').onclick = () => speakOne(v.fa).catch(() => {});
+      card.querySelector('.nv-look').onclick = () => lookupWord(v.fa, null, v.defs[0] || v.en);
+      card.querySelector('.nv-save').onclick = e => {
+        const has = savedWords.some(x => x.word === v.fa);
+        savedWords = has ? savedWords.filter(x => x.word !== v.fa) : [{ word: v.fa, gloss: v.defs[0] || v.en }, ...savedWords];
+        store.set('savedWords', savedWords);
+        e.currentTarget.textContent = has ? '☆' : '★';
+      };
+      card.querySelector('.nv-done').onclick = () => {
+        done ? learnedNewVocab.delete(v.fa) : learnedNewVocab.add(v.fa);
+        store.set('learnedNewVocab', [...learnedNewVocab]);
+        renderNewVocab();
+      };
+      grid.append(card);
     });
-    const pick = (j.query?.random || []).find(x => /^[\u0600-\u06FF\u200c\s]{2,22}$/.test(x.title));
-    if (!pick) throw new Error('none');
-    const w = pick.title.trim();
-    let gloss = '';
-    try { gloss = await translateFa(w); } catch { /* leave blank */ }
-    el.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-      <div>
-        <small class="vcat">Random from fa.wiktionary.org</small>
-        <div lang="fa" dir="rtl" style="font-size:24px;font-weight:700">${esc(w)}</div>
-        <div class="small">${gloss ? esc(gloss) : 'Tap Look up for details'}</div>
+    const wrap = document.createElement('div');
+    wrap.append(grid);
+    const more = document.createElement('div');
+    more.style.cssText = 'text-align:center;margin-top:16px';
+    more.innerHTML = `<button class="pill" id="nvMoreBtn">+ Load more new words from Wiktionary</button>`;
+    more.querySelector('#nvMoreBtn').onclick = generateNewVocab;
+    wrap.append(more);
+    box.replaceChildren(wrap);
+    return;
+  }
+
+  if (nvMode === 'flash') {
+    if (!nvFlashDeck.length || nvFlashDeck.some(x => !pool.some(p => p.fa === x.fa))) {
+      nvFlashDeck = shuffle(pool);
+      nvFlashIdx = 0;
+      nvFlashFlipped = false;
+    }
+    const item = nvFlashDeck[nvFlashIdx % nvFlashDeck.length];
+    const done = learnedNewVocab.has(item.fa);
+    box.innerHTML = `
+      <div class="flash-wrap">
+        <p class="muted">Card ${(nvFlashIdx % nvFlashDeck.length) + 1} of ${nvFlashDeck.length} · Tap card to flip</p>
+        <div class="flashcard" id="nvFCard">
+          <span class="vcat">${esc(item.pos || item.cat)}</span>
+          <div class="vfa" lang="fa" dir="rtl">${esc(item.fa)}</div>
+          ${nvFlashFlipped
+            ? `<div class="ven" style="font-size:19px">${esc(item.defs[0] || item.en)}</div>${item.defs[1] ? `<div class="vnote">${esc(item.defs[1])}</div>` : ''}${item.hi ? `<div class="vtr">हिन्दी: ${esc(item.hi)}</div>` : ''}`
+            : `<div class="small">Tap to reveal Wiktionary meaning</div>`}
+        </div>
+        <div class="flash-controls">
+          <button class="pill" id="nvFSpeak">🔊 Listen</button>
+          <button class="pill" id="nvFPrev">← Prev</button>
+          <button class="pill ${done ? 'on' : ''}" id="nvFGot">${done ? '✓ Learned' : 'Got it ✓'}</button>
+          <button class="pill" id="nvFNext">Next →</button>
+        </div>
+      </div>`;
+    $('nvFCard').onclick = () => { nvFlashFlipped = !nvFlashFlipped; renderNewVocab(); };
+    $('nvFSpeak').onclick = () => speakOne(item.fa).catch(() => {});
+    $('nvFPrev').onclick = () => { nvFlashIdx = (nvFlashIdx - 1 + nvFlashDeck.length) % nvFlashDeck.length; nvFlashFlipped = false; renderNewVocab(); };
+    $('nvFNext').onclick = () => { nvFlashIdx = (nvFlashIdx + 1) % nvFlashDeck.length; nvFlashFlipped = false; renderNewVocab(); };
+    $('nvFGot').onclick = () => {
+      learnedNewVocab.add(item.fa);
+      store.set('learnedNewVocab', [...learnedNewVocab]);
+      nvFlashIdx = (nvFlashIdx + 1) % nvFlashDeck.length;
+      nvFlashFlipped = false;
+      renderNewVocab();
+    };
+    return;
+  }
+
+  // Quiz mode on generated vault
+  if (pool.length < 4) {
+    box.innerHTML = `<p class="muted">Generate at least 4 words to run a quiz on your New Vocab vault.</p>`;
+    return;
+  }
+  if (!nvQuiz.item || !pool.some(p => p.fa === nvQuiz.item.fa)) nextNewVocabQuiz(pool);
+  const qItem = nvQuiz.item;
+  box.innerHTML = `
+    <div class="quiz-box">
+      <div class="practice-head" style="margin:0">
+        <span class="small">Score: <b>${nvQuiz.score} / ${nvQuiz.total}</b></span>
+        <span class="vcat">${esc(qItem.pos || qItem.cat)}</span>
       </div>
-      <div style="display:flex;gap:6px">
-        <button class="pill" id="rwLook">Look up</button>
-        <button class="pill" id="rwSay">🔊</button>
-        <button class="pill" id="rwClose">✕</button>
+      <div class="quiz-q" lang="fa" dir="rtl">${esc(qItem.fa)}</div>
+      <div class="quiz-opts" id="nvQOpts"></div>
+      <div style="text-align:center;margin-top:12px">
+        <button class="pill" id="nvQSpeak">🔊 Hear word</button>
+        ${nvQuiz.answered ? `<button class="primary" id="nvQNext" style="margin-left:8px;padding:7px 20px">Next →</button>` : ''}
       </div>
     </div>`;
-    $('rwLook').onclick = () => lookupWord(w, null, gloss);
-    $('rwSay').onclick = () => speakOne(w).catch(() => {});
-    $('rwClose').onclick = () => { el.hidden = true; };
-  } catch {
-    el.textContent = 'Could not reach Persian Wiktionary right now. Try again when online.';
+  $('nvQSpeak').onclick = () => speakOne(qItem.fa).catch(() => {});
+  nvQuiz.options.forEach(opt => {
+    const b = document.createElement('button');
+    b.className = 'quiz-opt';
+    b.textContent = (opt.defs[0] || opt.en).slice(0, 85);
+    if (nvQuiz.answered) {
+      b.disabled = true;
+      if (opt.fa === qItem.fa) b.classList.add('right');
+      else if (opt.fa === nvQuiz.picked) b.classList.add('wrong');
+    }
+    b.onclick = () => {
+      nvQuiz.answered = true;
+      nvQuiz.picked = opt.fa;
+      nvQuiz.total++;
+      if (opt.fa === qItem.fa) {
+        nvQuiz.score++;
+        learnedNewVocab.add(qItem.fa);
+        store.set('learnedNewVocab', [...learnedNewVocab]);
+      }
+      renderNewVocab();
+    };
+    $('nvQOpts').append(b);
+  });
+  $('nvQNext')?.addEventListener('click', () => { nextNewVocabQuiz(pool); renderNewVocab(); });
+}
+
+function nextNewVocabQuiz(pool) {
+  const item = pool[Math.floor(Math.random() * pool.length)];
+  const others = shuffle(newVocab.filter(x => x.fa !== item.fa)).slice(0, 3);
+  if (others.length < 3) {
+    others.push(...shuffle(VOCAB.filter(x => x.fa !== item.fa)).slice(0, 3 - others.length).map(x => ({ fa: x.fa, defs: [x.en], en: x.en })));
   }
+  nvQuiz = { ...nvQuiz, item, options: shuffle([item, ...others]), answered: false, picked: null };
+}
+
+function exportNewVocabCSV() {
+  if (!newVocab.length) return alert('Generate some words first before exporting.');
+  const csvEsc = s => `"${String(s ?? '').replace(/"/g, '""')}"`;
+  const rows = [
+    ['Persian', 'Part of Speech', 'Category', 'Definition 1', 'Definition 2', 'Hindi', 'Date Added', 'Learned'].map(csvEsc).join(','),
+    ...newVocab.map(v => [
+      v.fa, v.pos || '', v.cat || '', v.defs[0] || v.en || '', v.defs[1] || '', v.hi || '', v.day || '', learnedNewVocab.has(v.fa) ? 'yes' : 'no',
+    ].map(csvEsc).join(',')),
+  ];
+  const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `khandan-persian-new-vocab-${today()}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 /* ---------- Practice: Verbs & Conjugation Engine ---------- */
@@ -790,20 +1309,14 @@ const ENDINGS_PAST_TR = ['am', 'i', '', 'im', 'id', 'and'];
 
 function joinStem(stem, ending) {
   if (!ending) return stem;
-  if (stem === 'آ' || stem.endsWith('ا') || stem === 'گو') {
-    return stem + 'ی' + ending;
-  }
+  if (stem === 'آ' || stem.endsWith('ا') || stem === 'گو') return stem + 'ی' + ending;
   return stem + ending;
 }
-
 function joinStemTr(stemTr, endingTr) {
   if (!endingTr) return stemTr;
   if (stemTr.endsWith('ā') || stemTr === 'gu') return stemTr + 'y' + endingTr;
-  if (stemTr === 'āy') return stemTr + endingTr;
-  if (stemTr === 'av') return stemTr + endingTr;
   return stemTr + endingTr;
 }
-
 function addBe(stem, isCompound = false) {
   if (isCompound && stem === 'کن') return 'کن';
   if (stem === 'آ') return 'بیا';
@@ -814,7 +1327,6 @@ function addBe(stem, isCompound = false) {
   if (stem === 'خور') return 'بخور';
   return 'ب' + stem;
 }
-
 function addNa(stem) {
   if (stem === 'آ') return 'نیا';
   if (stem.startsWith('آ')) return 'نیا' + stem.slice(1);
@@ -836,7 +1348,6 @@ function conjugateVerb(v, tense, neg) {
   const preTr = isCompound ? v.tr.split(' ')[0] + ' ' : (isPreverb ? 'bar' : '');
   const pp = bPast + 'ه';
 
-  // Special case: بودن
   if (isBudan) {
     if (tense === 'present') {
       const aff = [['هستم', 'hastam'], ['هستی', 'hasti'], ['است / هست', 'ast / hast'], ['هستیم', 'hastim'], ['هستید', 'hastid'], ['هستند', 'hastand']];
@@ -850,8 +1361,6 @@ function conjugateVerb(v, tense, neg) {
       ];
     }
   }
-
-  // Special case: داشتن & دوست داشتن
   if (isDashtan) {
     if (tense === 'present') {
       return PERSONS.map((p, i) => ({
@@ -874,7 +1383,6 @@ function conjugateVerb(v, tense, neg) {
       ];
     }
   }
-
   if (tense === 'present') {
     const pref = neg ? 'نمی‌' : 'می‌';
     const prefTr = neg ? 'nemi-' : 'mi-';
@@ -884,7 +1392,6 @@ function conjugateVerb(v, tense, neg) {
       tr: preTr + prefTr + joinStemTr(bPresTr, VOWEL_ENDINGS_PRES_TR[i]),
     }));
   }
-
   if (tense === 'past') {
     const stem = neg ? addNa(bPast) : bPast;
     const stemTr = neg ? 'na' + bPastTr : bPastTr;
@@ -894,7 +1401,6 @@ function conjugateVerb(v, tense, neg) {
       tr: preTr + stemTr + ENDINGS_PAST_TR[i],
     }));
   }
-
   if (tense === 'imperfect') {
     const pref = neg ? 'نمی‌' : 'می‌';
     const prefTr = neg ? 'nemi-' : 'mi-';
@@ -904,7 +1410,6 @@ function conjugateVerb(v, tense, neg) {
       tr: preTr + prefTr + bPastTr + ENDINGS_PAST_TR[i],
     }));
   }
-
   if (tense === 'perf') {
     const aux = ['ام', 'ای', ' است', 'ایم', 'اید', 'اند'];
     const auxTr = ['am', 'i', ' ast', 'im', 'id', 'and'];
@@ -916,7 +1421,6 @@ function conjugateVerb(v, tense, neg) {
       tr: preTr + stemPTr + (i === 2 ? auxTr[i] : '-' + auxTr[i]),
     }));
   }
-
   if (tense === 'pluperf') {
     const bud = ['بودم', 'بودی', 'بود', 'بودیم', 'بودید', 'بودند'];
     const budTr = ['budam', 'budi', 'bud', 'budim', 'budid', 'budand'];
@@ -928,7 +1432,6 @@ function conjugateVerb(v, tense, neg) {
       tr: preTr + stemPTr + ' ' + budTr[i],
     }));
   }
-
   if (tense === 'future') {
     const kh = ['خواهم', 'خواهی', 'خواهد', 'خواهیم', 'خواهید', 'خواهند'];
     const khTr = ['khāham', 'khāhi', 'khāhad', 'khāhim', 'khāhid', 'khāhand'];
@@ -938,33 +1441,20 @@ function conjugateVerb(v, tense, neg) {
       tr: preTr + (neg ? 'na' : '') + khTr[i] + ' ' + bPastTr,
     }));
   }
-
   if (tense === 'subj') {
-    const stem = neg
-      ? addNa(bPres)
-      : (isPreverb ? bPres : addBe(bPres, isCompound));
-    const stemTr = neg
-      ? 'na' + bPresTr
-      : (isPreverb || (isCompound && bPres === 'کن') ? bPresTr : 'be-' + bPresTr);
+    const stem = neg ? addNa(bPres) : (isPreverb ? bPres : addBe(bPres, isCompound));
+    const stemTr = neg ? 'na' + bPresTr : (isPreverb || (isCompound && bPres === 'کن') ? bPresTr : 'be-' + bPresTr);
     return PERSONS.map((p, i) => ({
       pron: p,
       fa: pre + joinStem(stem, VOWEL_ENDINGS_PRES[i]),
       tr: preTr + joinStemTr(stemTr, VOWEL_ENDINGS_PRES_TR[i]),
     }));
   }
-
-  // Imperative (2nd sg & 2nd pl)
-  const impBase = neg
-    ? addNa(bPres)
-    : (isPreverb ? bPres : (v.imp && !isCompound ? v.imp : addBe(bPres, isCompound)));
-  const impBaseTr = neg
-    ? 'na-' + bPresTr
-    : (isPreverb || (isCompound && bPres === 'کن') ? bPresTr : v.impTr?.replace(/^.*\s/, '') || ('be-' + bPresTr));
-  const impPl = neg
-    ? addNa(bPres)
-    : (isPreverb ? bPres : addBe(bPres, isCompound));
+  const impBase = neg ? addNa(bPres) : (isPreverb ? bPres : (v.imp && !isCompound ? v.imp : addBe(bPres, isCompound)));
+  const impBaseTr = neg ? 'na-' + bPresTr : (isPreverb || (isCompound && bPres === 'کن') ? bPresTr : v.impTr?.replace(/^.*\s/, '') || ('be-' + bPresTr));
+  const impPl = neg ? addNa(bPres) : (isPreverb ? bPres : addBe(bPres, isCompound));
   return [
-    { pron: PERSONS[1], fa: (isCompound ? pre : (isPreverb ? pre : '')) + impBase, tr: (isCompound || isPreverb ? preTr : '') + impBaseTr },
+    { pron: PERSONS[1], fa: (isCompound || isPreverb ? pre : '') + impBase, tr: (isCompound || isPreverb ? preTr : '') + impBaseTr },
     { pron: PERSONS[4], fa: (isCompound || isPreverb ? pre : '') + joinStem(impPl, 'ید'), tr: (isCompound || isPreverb ? preTr : '') + joinStemTr(impBaseTr.replace(/^bo|^be-/, 'be-'), 'id') },
   ];
 }
@@ -1052,7 +1542,6 @@ function renderVerbs() {
     return;
   }
 
-  // Stem Quiz
   if (pool.length < 4) {
     box.innerHTML = `<p class="muted">Pick a group with at least 4 verbs for the stem quiz.</p>`;
     return;
@@ -1169,7 +1658,7 @@ function openPage(name) {
   const p = $('page');
   p.innerHTML = `<button class="pill" id="homeBack">← Back</button>`;
   $('homeBack').onclick = () => {
-    if (activeTab === 'read') { showView('list'); renderList(); }
+    if (activeTab === 'read') { showView(article ? 'reader' : 'list'); if (!article) renderList(); }
     else { showView('practice'); renderPractice(); }
   };
   const add = html => p.insertAdjacentHTML('beforeend', html);
@@ -1177,6 +1666,31 @@ function openPage(name) {
   if (name === 'saved') {
     add('<h2>Saved articles</h2>' + (savedArticles.length ? '' : '<p class="muted">Open any article and tap ☆ Save to keep it here.</p>'));
     p.append(...savedArticles.map(makeArticleCard));
+  } else if (name === 'shers') {
+    add('<h2>Saved shers (<span lang="fa">شعرهای ذخیره‌شده</span>)</h2>' + (savedShers.length ? '' : '<p class="muted">Tap ☆ Save on any Sher of the Day to build your personal anthology.</p>'));
+    savedShers.forEach((s, i) => {
+      const card = document.createElement('div');
+      card.className = 'saved-sher';
+      card.innerHTML = `
+        <div class="sher-lines" lang="fa" dir="rtl" style="border:0;padding:2px 0">
+          <div class="${sherNastaliq ? 'sher-line poet-nastaliq' : 'sher-line'}">${wrapWords(s.m1)}</div>
+          <div class="${sherNastaliq ? 'sher-line poet-nastaliq' : 'sher-line'}">${wrapWords(s.m2)}</div>
+        </div>
+        ${s.en ? `<div class="sher-en">${esc(s.en)}</div>` : ''}
+        <div class="sher-meta">
+          <span>${esc(s.poet)} (${esc(s.poetFa || '')}) · ${esc(s.work || '')}</span>
+          <button class="mini ss-say">🔊</button>
+          <button class="mini ss-del" data-i="${i}">✕ Remove</button>
+        </div>`;
+      card.querySelectorAll('.w').forEach(el => { el.onclick = () => lookupWord(el.textContent, el); });
+      card.querySelector('.ss-say').onclick = () => speakOne(s.m1 + '، ' + s.m2).catch(() => {});
+      card.querySelector('.ss-del').onclick = () => {
+        savedShers.splice(i, 1);
+        store.set('savedShers', savedShers);
+        openPage('shers');
+      };
+      p.append(card);
+    });
   } else if (name === 'words') {
     add('<h2>My saved words</h2>' + (savedWords.length
       ? '<table>' + savedWords.map((w, i) => `<tr>
@@ -1193,32 +1707,32 @@ function openPage(name) {
   } else if (name === 'learned') {
     const vp = Math.round((learnedVocab.size / VOCAB.length) * 100);
     const bp = Math.round((learnedVerbs.size / VERBS.length) * 100);
+    const np = newVocab.length ? Math.round((learnedNewVocab.size / newVocab.length) * 100) : 0;
     add(`<h2>Learning progress</h2>
-      <p><b>Vocabulary:</b> ${learnedVocab.size} / ${VOCAB.length} words (${vp}%)</p>
+      <p><b>Curated vocabulary:</b> ${learnedVocab.size} / ${VOCAB.length} words (${vp}%)</p>
       <div class="prog-bar"><i style="width:${vp}%"></i></div>
+      <p><b>New Vocab (Wiktionary vault):</b> ${learnedNewVocab.size} / ${newVocab.length} words (${np}%)</p>
+      <div class="prog-bar"><i style="width:${np}%"></i></div>
       <p><b>Verbs:</b> ${learnedVerbs.size} / ${VERBS.length} verbs (${bp}%)</p>
       <div class="prog-bar"><i style="width:${bp}%"></i></div>
-      <p><b>Saved articles:</b> ${savedArticles.length} · <b>My saved words:</b> ${savedWords.length}</p>
+      <p><b>Saved articles:</b> ${savedArticles.length} · <b>Saved shers:</b> ${savedShers.length} · <b>My saved words:</b> ${savedWords.length}</p>
       <button class="pill" id="resetProg" style="margin-top:12px">Reset learned marks</button>`);
     $('resetProg')?.addEventListener('click', () => {
-      if (!confirm('Clear all learned word and verb checkmarks?')) return;
-      learnedVocab.clear(); learnedVerbs.clear();
-      store.set('learnedVocab', []); store.set('learnedVerbs', []);
+      if (!confirm('Clear all learned word and verb checkmarks? (Generated New Vocab stays saved.)')) return;
+      learnedVocab.clear(); learnedVerbs.clear(); learnedNewVocab.clear();
+      store.set('learnedVocab', []); store.set('learnedVerbs', []); store.set('learnedNewVocab', []);
       openPage('learned');
     });
   } else {
     add(`<h2>Sources &amp; help</h2>
-      <p><b>Reading sources:</b></p>
+      <p><b>Daily Study:</b></p>
       <ul style="font-size:14.5px;line-height:1.65">
-        <li><b>Starter stories:</b> 12 short, built-in beginner passages that work offline immediately.</li>
-        <li><b>Persian Wikipedia</b> (<code>fa.wikipedia.org</code>): Concise intro paragraphs on everyday topics (CC BY-SA).</li>
-        <li><b>Persian Wikibooks</b> (<code>fa.wikibooks.org</code>): Beginner-oriented texts including <i>Wikijunior</i> (<span lang="fa">ویکی‌کودک</span>) and recipes.</li>
-        <li><b>Persian Wikisource</b> (<code>fa.wikisource.org</code>): Classic short selections (Sa'di's <i>Golestan</i>, <i>Kalila wa Dimna</i>, etc.).</li>
-        <li><b>Persian Wikiquote</b> (<code>fa.wikiquote.org</code>): Short Persian proverbs (<span lang="fa">ضرب‌المثل</span>).</li>
-        <li><b>Live News</b> (via <code>api/feed</code>): Headlines and short summaries from BBC Persian, DW Persian, Radio Farda, Radio Zamaneh, and VOA Persian with links back to each original site.</li>
+        <li><b>Five Words of the Day:</b> Picks 5 words from 5 different categories every day (refreshable anytime with ↻ New 5).</li>
+        <li><b>Sher of the Day:</b> 25 built-in verified classical couplets (Hafez, Sa'di, Rumi, Khayyam, Ferdowsi, Rudaki) plus <b>Live Ganjoor</b> via <code>api.ganjoor.net</code> (proxied by <code>api/sher</code>). Every word in a couplet is tappable for instant meaning.</li>
       </ul>
-      <p><b>Practice bank:</b> ${VOCAB.length} vocabulary words across 15 categories and ${VERBS.length} verbs with an 8-tense conjugation engine, stem guide, flashcards, and quizzes.</p>
-      <p><b>Word meanings:</b> MyMemory machine translation (English or Hindi) + English Wiktionary Persian definitions + quick links to <i>fa.wiktionary.org</i> and <i>abadis.ir</i>.</p>`);
+      <p><b>Open-Source New Vocab Generator:</b> Uses English Wiktionary's public MediaWiki Category API (<code>en.wiktionary.org</code> — Persian lemmas, nouns, adjectives, verbs, adverbs, phrases, and interjections) and Wiktionary's REST definition API to continuously pull fresh, unseen Persian words into your local browser vault. Exportable as CSV.</p>
+      <p><b>Reading sources:</b> 12 built-in starter stories, Persian Wikipedia, Persian Wikibooks / Wikijunior, Persian Wikisource, Persian Wikiquote proverbs, and live news RSS feeds (BBC Persian, DW Persian, Radio Farda, Radio Zamaneh, VOA Persian via <code>api/feed</code>).</p>
+      <p><b>Word meanings:</b> MyMemory machine translation (English or Hindi) + English Wiktionary Persian definitions + links to <i>en.wiktionary.org</i>, <i>fa.wiktionary.org</i>, and <i>abadis.ir</i>.</p>`);
   }
 }
 
@@ -1237,14 +1751,22 @@ document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => openPage
 
 for (const k of ['font', 'size', 'rate', 'voice', 'gloss']) {
   $(k).value = settings[k];
-  $(k).oninput = () => { settings[k] = $(k).value; applySettings(); };
+  $(k).oninput = () => { settings[k] = $(k).value; applySettings(); if (activeTab === 'read' && $('reader').hidden) renderSherCard(); };
 }
 $('themeBtn').onclick = () => { settings.theme = settings.theme === 'dark' ? 'light' : 'dark'; applySettings(); };
+$('toggleDaily').onclick = () => {
+  dailyCollapsed = !dailyCollapsed;
+  store.set('dailyCollapsed', dailyCollapsed);
+  renderDaily();
+};
+
 $('refreshBtn').onclick = () => {
   if (activeTab === 'practice' && practiceSub === 'vocab') {
     batchSalt++;
-    vocabCat = 'Today';
+    daily5Salt++;
     renderVocab();
+  } else if (activeTab === 'practice' && practiceSub === 'newvocab') {
+    generateNewVocab();
   } else {
     activeTab = 'read';
     document.querySelectorAll('[data-tab]').forEach(x => x.classList.toggle('on', x.dataset.tab === 'read'));
@@ -1255,8 +1777,10 @@ $('refreshBtn').onclick = () => {
 
 function renderPractice() {
   $('vocabPane').hidden = practiceSub !== 'vocab';
+  $('newvocabPane').hidden = practiceSub !== 'newvocab';
   $('verbsPane').hidden = practiceSub !== 'verbs';
   if (practiceSub === 'vocab') renderVocab();
+  else if (practiceSub === 'newvocab') renderNewVocab();
   else renderVerbs();
 }
 
@@ -1317,7 +1841,7 @@ $('keep').onclick = () => {
 $('play').onclick = () => { closePop(); listenArticle(); };
 $('stopPlay').onclick = stopListening;
 
-// Vocab controls
+// Built-in Vocab controls
 document.querySelectorAll('[data-vmode]').forEach(b => b.onclick = () => {
   vocabMode = b.dataset.vmode;
   document.querySelectorAll('[data-vmode]').forEach(x => x.classList.toggle('on', x === b));
@@ -1326,8 +1850,36 @@ document.querySelectorAll('[data-vmode]').forEach(b => b.onclick = () => {
 $('vocabSearch').oninput = () => renderVocab();
 $('toggleTr').onclick = () => { showTr = !showTr; $('toggleTr').classList.toggle('on', showTr); renderVocab(); };
 $('toggleMean').onclick = () => { showMean = !showMean; $('toggleMean').classList.toggle('on', showMean); renderVocab(); };
-$('shuffleVocab').onclick = () => { batchSalt++; vocabCat = 'Today'; flashDeck = []; quizState.item = null; renderVocab(); };
-$('wikiWordBtn').onclick = fetchRandomWiktionaryWord;
+$('shuffleVocab').onclick = () => { batchSalt++; daily5Salt++; flashDeck = []; quizState.item = null; renderVocab(); };
+
+// New Vocab (Wiktionary) controls
+$('nvGenBtn').onclick = generateNewVocab;
+document.querySelectorAll('[data-nvmode]').forEach(b => b.onclick = () => {
+  nvMode = b.dataset.nvmode;
+  document.querySelectorAll('[data-nvmode]').forEach(x => x.classList.toggle('on', x === b));
+  renderNewVocab();
+});
+document.querySelectorAll('[data-nvfilter]').forEach(b => b.onclick = () => {
+  nvFilter = b.dataset.nvfilter;
+  document.querySelectorAll('[data-nvfilter]').forEach(x => x.classList.toggle('on', x === b));
+  nvFlashDeck = [];
+  nvQuiz.item = null;
+  renderNewVocab();
+});
+$('nvSearch').oninput = () => renderNewVocab();
+$('nvExportBtn').onclick = exportNewVocabCSV;
+$('nvClearBtn').onclick = () => {
+  if (!newVocab.length) return;
+  if (!confirm(`Clear all ${newVocab.length} generated words from your vault?`)) return;
+  newVocab = [];
+  learnedNewVocab.clear();
+  newVocabSeen.clear();
+  store.set('newVocab', []);
+  store.set('learnedNewVocab', []);
+  store.set('newVocabSeen', []);
+  $('nvStatus').textContent = 'Vault cleared.';
+  renderNewVocab();
+};
 
 // Verb controls
 document.querySelectorAll('[data-verbmode]').forEach(b => b.onclick = () => {
